@@ -180,6 +180,17 @@ export interface Report<Cmd, E> {
 }
 
 /**
+ * What `assertCatches` fails with: the broken systems that no check caught, by name.
+ *
+ * @since 0.2.0
+ */
+export class BrokenSystemsMissed<Cmd, E> extends Data.TaggedError("BrokenSystemsMissed")<{
+  readonly message: string
+  readonly missed: ReadonlyArray<string>
+  readonly reports: Readonly<Record<string, Report<Cmd, E>>>
+}> {}
+
+/**
  * What `assert` fails with: the formatted failure as its message, and the report.
  *
  * @since 0.1.0
