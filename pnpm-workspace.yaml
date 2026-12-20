@@ -1,0 +1,5 @@
+allowBuilds:
+  dprint: false
+  esbuild: true
+overrides:
+  eslint-plugin-sonarjs: 4.2.3

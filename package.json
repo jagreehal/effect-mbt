@@ -1,0 +1,65 @@
+{
+  "name": "effect-mbt",
+  "version": "0.0.0",
+  "description": "Model-based testing for Effect: shortest paths through your model, then shrunk random sequences, against a real Effect service",
+  "keywords": [
+    "effect",
+    "model-based-testing",
+    "property-based-testing",
+    "testing",
+    "state-machine"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jagreehal/effect-mbt.git"
+  },
+  "license": "MIT",
+  "author": "Jag Reehal",
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "oxlint",
+    "analyze": "effect-analyze ./src --lint-source --no-colocate --fail-on warning && effect-analyze ./examples --lint-source --no-colocate --fail-on warning",
+    "pack:check": "pnpm build && npm pack --dry-run",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm analyze && pnpm pack:check",
+    "prepublishOnly": "pnpm check",
+    "format": "dprint fmt",
+    "format:check": "dprint check",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm build && changeset publish"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.2.0",
+    "@types/node": "^26.6.12",
+    "auto-anti-slop": "0.3.1",
+    "dprint": "^0.67.1",
+    "effect": "4.2.1",
+    "effect-analyzer": "^4.4.6",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.1"
+  },
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=24"
+  }
+}
