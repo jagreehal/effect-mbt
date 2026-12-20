@@ -1,5 +1,11 @@
 # effect-mbt
 
+## 0.2.0
+
+### Minor Changes
+
+- 0e542e7: `assertCatches` tests your model: give it systems you broke on purpose, and it names the ones no check caught.
+
 ## 0.1.0
 
 ### Minor Changes
