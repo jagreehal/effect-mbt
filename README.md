@@ -18,6 +18,12 @@ pnpm add -D effect-mbt
 You need Node.js 24 or newer and `effect` `^4.2.1`. Effect marks `effect/Arbitrary` as unstable, so a minor
 Effect release can need a new effect-mbt release.
 
+If you use a coding agent, give it the effect-mbt skill:
+
+```sh
+npx skills add jagreehal/effect-mbt
+```
+
 ## Quick start
 
 This counter stays at zero or above. The implementation sticks at 5:
