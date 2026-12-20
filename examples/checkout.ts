@@ -37,6 +37,15 @@ export const next = (s: Observed, cmd: Command): Observed | undefined => {
   }
 }
 
+// What must hold in every state the model reaches, whatever the commands. `before` is the state one command earlier.
+export const rules = {
+  "a paid order has a charge": (order: Observed): boolean => order.status !== "paid" || order.charges > 0,
+  "each attempt charges once": (order: Observed, before: Observed): boolean =>
+    order.charges === before.charges + (order.status === "paying" && before.status !== "paying" ? 1 : 0),
+  "paid and cancelled are final": (order: Observed, before: Observed): boolean =>
+    (before.status !== "paid" && before.status !== "cancelled") || order.status === before.status
+}
+
 export type Bug = "retry-stays-declined" | "retry-charges-twice" | "cancel-while-paying" | "third-attempt-stuck"
 
 // The system under test: an in-memory checkout. Each `Bug` switches on one behaviour for the model to catch.
@@ -93,6 +102,7 @@ export const checkoutModel = (
   commands: Command,
   initial: { status: "ready", charges: 0 },
   next,
+  rules,
   sut: makeCheckout(bugs),
   run: (c, cmd) => {
     switch (cmd._tag) {
