@@ -1,0 +1,8 @@
+# Changes to what gets published need review from @jaggitadmin.
+
+/.github/workflows/      @jaggitadmin
+/.github/CODEOWNERS      @jaggitadmin
+/package.json            @jaggitadmin
+/pnpm-lock.yaml          @jaggitadmin
+/pnpm-workspace.yaml     @jaggitadmin
+/.changeset/             @jaggitadmin
