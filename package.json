@@ -1,6 +1,6 @@
 {
   "name": "effect-mbt",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Model-based testing for Effect: rules, shortest paths, shrunk random sequences and race finding, against a real Effect service",
   "keywords": [
     "effect",
