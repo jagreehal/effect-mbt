@@ -313,7 +313,8 @@ state, and the random phase finds the difference. Raise `runs` for cases like th
 
 - `concurrent` runs two commands and stops one of them once. For a race that needs more, make the reply a
   command, as in `examples/payments.ts`.
-- It stops a command between Effect steps, in one process. Two servers on one database race outside its control.
+- It stops a command between Effect steps, in one process. It cannot stop inside a promise, so it misses a race
+  written as one `async` function. Two servers on one database race outside its control.
 - A stopped command's forked fibers keep running.
 - You choose `key`. A fine key gives the search more states, up to `maxStates`. A coarse key leaves more to the
   random phase.
