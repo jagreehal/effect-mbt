@@ -29,7 +29,8 @@ It needs Node.js 24 or newer and `effect` `^4.2.1`. The full API is in `node_mod
    Count those in a fake dependency.
 4. **Connect the service with `fromLayer`.** One handler per command.
 5. **Run it, then run it with `concurrent: true`.**
-6. **Check that the test can fail.** Break one rule in the service, see the test report it, and restore the service.
+6. **Check that the model can catch a mistake.** Pass `assertCatches` one or more broken versions of the service, with
+   the options you give `assert`. It names the ones that got through. Break the rule that would cost the user most.
 
 ```ts
 import { Context, Data, Effect, Layer, Schema, SynchronizedRef } from "effect"
@@ -97,6 +98,13 @@ await Effect.runPromise(assert(model, { concurrent: true }))
 
 In a test runner, put the last line inside a test: `it.effect("seat", () => assert(model))` with `@effect/vitest`, or
 `it("seat", () => Effect.runPromise(assert(model)))` with vitest.
+
+For step 6, make the model a function of the layer, `const seatModel = (layer: Layer.Layer<Seat>) => fromLayer({ layer, … })`,
+and give it broken layers:
+
+```ts
+await Effect.runPromise(assertCatches({ "books a taken seat": seatModel(brokenSeatLayer) }, { concurrent: true }))
+```
 
 ## Choices that decide what you find
 

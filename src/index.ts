@@ -18,7 +18,7 @@
 import { Arbitrary, Cause, Effect, Formatter } from "effect"
 import { concurrentPhase } from "./concurrent.ts"
 import type { Failure, Model, Options, Report } from "./model.ts"
-import { ModelTestFailure } from "./model.ts"
+import { BrokenSystemsMissed, ModelTestFailure } from "./model.ts"
 import type { Runner } from "./runner.ts"
 import { makeRunner } from "./runner.ts"
 import type { Search } from "./search.ts"
@@ -26,7 +26,7 @@ import { checkRules, shortestPaths } from "./search.ts"
 
 export { fromLayer } from "./from-layer.ts"
 export type { LayerModel } from "./from-layer.ts"
-export { Divergence, ModelTestFailure, Race, RuleBroken, SystemFailure } from "./model.ts"
+export { BrokenSystemsMissed, Divergence, ModelTestFailure, Race, RuleBroken, SystemFailure } from "./model.ts"
 export type { Failure, Model, Options, Report, Step } from "./model.ts"
 
 /** What one phase adds to the report. */
@@ -211,4 +211,43 @@ export const assert = <State, Cmd, Sut, Obs, E, R>(
     const message = formatFailure(report)
 
     return message === undefined ? Effect.succeed(report) : Effect.fail(new ModelTestFailure({ message, report }))
+  })
+
+/** Whether the system failed a check. A broken rule is the model's own failure, and stops the check before the system runs. */
+const caught = <Cmd, E>({ failure }: Report<Cmd, E>): boolean => failure !== undefined && failure._tag !== "RuleBroken"
+
+/**
+ * Tests the model: runs {@link check} on systems you broke on purpose, and fails with {@link BrokenSystemsMissed} when
+ * one of them passes. Use it beside `assert` on the working system, with the same options.
+ *
+ * @since 0.2.0
+ */
+export const assertCatches = <State, Cmd, Sut, Obs, E, R>(
+  broken: Readonly<Record<string, Model<State, Cmd, Sut, Obs, E, R>>>,
+  options?: Options
+): Effect.Effect<Readonly<Record<string, Report<Cmd, E>>>, BrokenSystemsMissed<Cmd, E>, R> =>
+  Effect.gen(function*() {
+    const checked = yield* Effect.forEach(
+      Object.entries(broken),
+      ([name, model]) => Effect.map(check(model, options), (report) => ({ name, report }))
+    )
+
+    const reports = Object.fromEntries(checked.map(({ name, report }) => [name, report]))
+    const missed = checked.filter(({ report }) => !caught(report))
+
+    if (missed.length === 0) {
+      return reports
+    }
+
+    const lines = missed.map(({ name, report: { failure } }) =>
+      failure?._tag === "RuleBroken"
+        ? `  ${name} (did not run: the model breaks its rule "${failure.rule}")`
+        : `  ${name}`
+    )
+
+    return yield* new BrokenSystemsMissed({
+      message: [`The model missed ${missed.length} of ${checked.length} broken system(s):`, ...lines].join("\n"),
+      missed: missed.map(({ name }) => name),
+      reports
+    })
   })

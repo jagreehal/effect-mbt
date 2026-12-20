@@ -197,6 +197,38 @@ Found by checking the model's rules. The system did not run.
 
 The check covers up to `maxStates` states and sets `rules.truncated` when there are more.
 
+### Testing that the model can catch a mistake
+
+A model that observes too little passes with a broken system. Break your service on purpose, in ways that would cost
+you, and `assertCatches` checks that each one fails:
+
+```ts
+const checkout = (options: CheckoutOptions) => checkoutServiceModel(checkoutLayer(options))
+
+await Effect.runPromise(assert(checkout({}), { concurrent: true }))
+await Effect.runPromise(
+  assertCatches(
+    {
+      "cancels while paying": checkout({ cancelWhilePaying: true }),
+      "charges before it writes": checkout({ checkThenCharge: true })
+    },
+    { concurrent: true }
+  )
+)
+```
+
+Leave out `concurrent: true` and the second one gets through:
+
+```text
+BrokenSystemsMissed: The model missed 1 of 2 broken system(s):
+  charges before it writes
+```
+
+Pass both calls the same options. When the model misses one, observe more, send rejected commands with
+`rejected: "unchanged"`, make `key` finer, or turn on `concurrent`.
+
+### Going further with TLA-ts
+
 Use [TLA-ts](https://tla-ts.com/docs) for questions `rules` cannot ask, such as "does each payment finish in the
 end?". `examples/checkout.tla.ts` gives it the same model and the same rules:
 
@@ -276,6 +308,12 @@ which keeps its errors separate from system failures.
 ### `assert(model, options?)`
 
 Like `check`, but fails with `ModelTestFailure { message, report }` when the model does not hold.
+
+### `assertCatches(broken, options?)`
+
+Runs `check` on each model in `broken`, a record by name. Fails with `BrokenSystemsMissed { message, missed, reports }`
+when one passes, and returns the reports by name when the checks catch them all. A broken rule does not count as
+caught, because the system did not run.
 
 ### `formatFailure(report)`
 
