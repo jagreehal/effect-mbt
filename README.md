@@ -4,7 +4,12 @@ Model-based testing for [Effect](https://effect.website) v4. You describe what a
 small pure model. effect-mbt sends the same commands to the model and to your real system, and shows you the
 shortest sequence it can find where the two disagree.
 
-Effect's own `Arbitrary` does the generation, shrinking and replay.
+One model gives you four checks:
+
+- **Rules**: the model keeps the promises you wrote down for it.
+- **Paths**: your system follows the model through each transition.
+- **Random**: your system follows it through long sequences too, shrunk when they fail.
+- **Concurrent**: two commands at the same time leave your system where one of the two orders would.
 
 ```sh
 pnpm add -D effect-mbt
@@ -51,16 +56,162 @@ Replay: [...]
 
 With `@effect/vitest`, `it.effect("counter", () => assert(counter))`.
 
+## Testing a service
+
+`fromLayer` takes your Layer, one handler per command, and what to observe. It builds the layer afresh for each
+sequence and releases it at the end. This is the checkout from `examples/checkout-service.ts`:
+
+```ts
+const model = fromLayer({
+  commands: Command,
+  initial: { status: "ready", charges: 0 },
+  next,
+  layer: checkoutLayer(),
+  run: {
+    Pay: () => Effect.flatMap(Checkout, (checkout) => checkout.pay),
+    Succeed: () => Effect.flatMap(Checkout, (checkout) => checkout.paymentResult("succeeded")),
+    Decline: () => Effect.flatMap(Checkout, (checkout) => checkout.paymentResult("declined")),
+    Retry: () => Effect.flatMap(Checkout, (checkout) => checkout.retry),
+    Cancel: () => Effect.flatMap(Checkout, (checkout) => checkout.cancel)
+  },
+  refusals: ["InvalidTransition"],
+  observe: Effect.all({
+    status: Effect.flatMap(Checkout, (checkout) => checkout.status),
+    charges: Effect.flatMap(FakeGateway, (gateway) => gateway.charges)
+  }),
+  project: (s) => s,
+  key: (s) => s.status,
+  rejected: "unchanged"
+})
+```
+
+TypeScript checks that each command has a handler and that `refusals` names errors your handlers can fail with.
+The service may refuse a command with `InvalidTransition` when the model rejects it too. Any other typed error
+becomes a `SystemFailure` with the path that led to it:
+
+```text
+The system failed:
+  Pay → Decline → Retry
+  GatewayUnavailable
+Found on path 24 of the model's path search.
+```
+
+`node scripts/demo.ts` and `node scripts/demo-service.ts` print real failures from the examples.
+
+## Testing concurrent code
+
+### Two commands at the same time
+
+Set `concurrent: true` and keep the model you have:
+
+```ts
+await Effect.runPromise(assert(model, { concurrent: true }))
+```
+
+From each state in the path search, effect-mbt runs each pair of commands side by side. It stops one command
+before its first step, runs the other, then lets the first finish. On a fresh system it does the same at the
+second step, then the third, until the command has no steps left. The result must match one of the two orders in
+your model.
+
+Here is a checkout that reads the status, charges, then writes the status. It passes when commands run one at a
+time:
+
+```text
+The system raced:
+  Pay ∥ Pay
+  expected {"status":"paying","charges":1}, got {"status":"paying","charges":2}
+  Pay ran while Pay was stopped at step 10
+Found by running two commands at the same time, on schedule 62.
+```
+
+effect-mbt picks the steps through Effect's `Scheduler`, so it does not wait for a lucky run. Over 20 seeds it
+found this race each time, within 130 schedules. The version built on `SynchronizedRef` passes all 896 schedules
+in about a third of a second.
+
+### A reply that comes later
+
+Some races need more than two commands: a customer pays, pays again while the bank is thinking, and then the bank
+answers. Make the answer a command, and the path and random phases try each order. `examples/payments.ts` does
+this:
+
+```ts
+run: {
+  // The payment keeps waiting for the bank after the command returns.
+  Pay: () => Effect.flatMap(Payments, (payments) => Effect.forkScoped(payments.pay, { startImmediately: true })),
+  Reply: ({ approved }) => Effect.flatMap(FakeBank, (bank) => bank.reply(approved))
+}
+```
+
+```text
+The system left the model:
+  Pay → Pay (rejected)
+  expected {"paid":false,"charges":1}, got {"paid":false,"charges":2}
+Found on path 4 of the model's path search.
+```
+
+`fromLayer` gives handlers the sequence's `Scope`, so forked work stops when the sequence ends.
+
+### Time
+
+Add `TestClock` to the layer and make waiting a command:
+
+```ts
+layer: sessionLayer.pipe(Layer.provideMerge(TestClock.layer())),
+run: {
+  Touch: () => Effect.flatMap(Session, (session) => session.touch),
+  WaitTenSeconds: () => TestClock.adjust("10 seconds")
+}
+```
+
+`TestClock` comes from `effect/testing`. `test/from-layer.test.ts` uses this to find a session that expires a
+second late.
+
+## Checking the model itself
+
+A mistake in `next` gives you a test that agrees with the wrong behaviour. Write down what must hold, and
+effect-mbt tries your `rules` on the model before it runs your system:
+
+```ts
+rules: {
+  "a paid order has a charge": (order) => order.status !== "paid" || order.charges > 0,
+  "paid and cancelled are final": (order, before) =>
+    (before.status !== "paid" && before.status !== "cancelled") || order.status === before.status
+}
+```
+
+A rule gets the state after a command and the state before it. When one breaks, you get the shortest commands that
+break it:
+
+```text
+The model breaks its rule "a cancelled order has no charge":
+  Pay → Decline → Cancel
+  {"status":"declined","charges":1} → {"status":"cancelled","charges":1}
+Found by checking the model's rules. The system did not run.
+```
+
+The check covers up to `maxStates` states and sets `rules.truncated` when there are more.
+
+Use [TLA-ts](https://tla-ts.com/docs) for questions `rules` cannot ask, such as "does each payment finish in the
+end?". `examples/checkout.tla.ts` gives it the same model and the same rules:
+
+```sh
+npx tla@0.0.22 examples/checkout.tla.ts
+```
+
+`npx` fetches the checker, so you install nothing extra.
+
 ## How it works
 
-After each command, effect-mbt compares the system's `observe` with the model's `project(state)`. It sends
-commands in two phases:
+After each command, effect-mbt compares the system's `observe` with the model's `project(state)`. Each phase runs
+when the ones before it pass:
 
-1. **Paths.** A breadth-first search of the model finds the shortest command sequence to each transition (and
+1. **Rules.** A breadth-first search tries `rules` on each state of the model.
+2. **Paths.** A breadth-first search of the model finds the shortest command sequence to each transition (and
    to each rejected command, with `rejected: "unchanged"`). Each sequence runs against a fresh system, so you
    see a mistake in one rule on any seed, at its shortest.
-2. **Random.** Longer random sequences reach states that depend on history, like "the third attempt".
-   effect-mbt shrinks a failing sequence and gives you a replay token.
+3. **Random.** Longer random sequences reach states that depend on history, like "the third attempt". Effect's
+   `Arbitrary` generates them, shrinks a failing one and gives you a replay token.
+4. **Concurrent**, with `concurrent: true`. Pairs of commands from each state, as above.
 
 Each sequence gets its own `Scope`. effect-mbt releases what `sut` acquires (a Layer, a server, a database)
 when the sequence ends.
@@ -81,21 +232,39 @@ when the sequence ends.
 | `equals`   | `(expected, actual) => boolean`                         | Default `Equal.equals` (structural for plain objects and arrays)                                       |
 | `rejected` | `"skip" \| "unchanged"`                                 | `"skip"` (default): never send rejected commands. `"unchanged"`: send them; the system must not change |
 | `key`      | `(state) => string`                                     | Identifies states for the path search. Default: the state formatted (a string as itself)               |
+| `rules`    | `Record<string, (state, previous) => boolean>`          | What the model must keep, by name. For `initial`, both arguments are the initial state                 |
 | `label`    | `(cmd) => string`                                       | How commands appear in paths. Default: the `_tag` of a bare tagged struct, else the command formatted  |
+
+### `fromLayer(options)`
+
+Builds a `Model` from a Layer. It takes the fields above, with these in place of `sut`, `run` and `observe`:
+
+| Field      | Type                                              | Notes                                                                   |
+| ---------- | ------------------------------------------------- | ----------------------------------------------------------------------- |
+| `layer`    | `Layer<Services, E, R>`                           | Built afresh for each sequence                                          |
+| `run`      | `{ [Tag]: (cmd, { accepted, state }) => Effect }` | One handler per command `_tag`, with the layer's services and a `Scope` |
+| `observe`  | `Effect<Obs, E, Services>`                        | What is visible from outside                                            |
+| `refusals` | `ReadonlyArray<tag>`                              | Error tags the system refuses a command with                            |
 
 ### `check(model, options?)`
 
-Returns `Effect<Report, never, R>`. The report holds the system's failures. Test setup errors die: `commands`
-that cannot be sampled, a `next`, `key`, `label`, `project` or `equals` that throws, invalid options such as
-`candidates: 0`, or a malformed `replay` token. The model runs before the system in each sequence, which keeps
-its errors separate from system failures.
+Returns `Effect<Report, never, R>`. The report holds broken rules and the system's failures. Test setup errors
+die: `commands` that cannot be sampled, a `next`, `key`, `label`, `project`, `equals` or rule that throws, invalid
+options such as `candidates: 0`, or a malformed `replay` token. The model runs before the system in each sequence,
+which keeps its errors separate from system failures.
 
-- `failure`: `Divergence { path, expected, actual }` when the system disagreed with the model, or
-  `SystemFailure { path, cause }` when it failed on its own (a typed error from `sut`, `run` or `observe`,
-  or a defect). Interruption is not caught.
-- `foundBy`: `"paths"` or `"random"`.
+- `failure`, one of:
+  - `RuleBroken { rule, path, state, previous }`: the model broke one of its `rules`.
+  - `Divergence { path, expected, actual }`: the system disagreed with the model.
+  - `SystemFailure { path, cause }`: the system failed on its own (a typed error from `sut`, `run` or `observe`,
+    or a defect). Interruption is not caught.
+  - `Race { path, paused, during, step, allowed, actual }`: two commands at the same time left the system in a state
+    neither order allows.
+- `foundBy`: `"rules"`, `"paths"`, `"random"` or `"concurrent"`.
+- `rules`: `{ states, truncated }`, the states the rules held in.
 - `paths`: `{ ran, truncated }`. `truncated` means the search stopped at `maxStates`.
 - `random`: the `Arbitrary.checkEffect` result, with the replay token.
+- `concurrent`: `{ ran, truncated }`. `truncated` means the phase stopped at `maxSchedules`.
 - `covered`: every transition taken, as `"from --Cmd--> to"`.
 
 ### `assert(model, options?)`
@@ -108,56 +277,21 @@ The message `assert` uses, or `undefined` when the model held.
 
 ### Options
 
-| Option                       | Default | Notes                                                            |
-| ---------------------------- | ------- | ---------------------------------------------------------------- |
-| `paths`                      | `true`  | Run the path search first. Skipped when replaying                |
-| `maxStates`                  | `1000`  | Stop the search here and set `paths.truncated`                   |
-| `alphabet`                   | `200`   | Commands sampled for the search, kept one per label              |
-| `runs`                       | `100`   | Random sequences                                                 |
-| `maxCommands`                | `50`    | Longest random sequence                                          |
-| `candidates`                 | `4`     | Commands generated per step; the first the model accepts is sent |
-| `size`                       | `100`   | Generator size                                                   |
-| `maxShrinks`                 | `1000`  | Effect's default (100) leaves long failures unshrunk             |
-| `seed`                       |         | Same seed, same sequences                                        |
-| `replay`                     |         | A replay token from a failure: runs only that sequence           |
-| `maxDiscards`, `concurrency` |         | Passed to `Arbitrary.checkEffect`                                |
-
-## Testing a real Effect service
-
-`examples/checkout-service.ts` tests a `Checkout` with a `Context.Service`, a `Layer`, typed errors and a fake
-`PaymentGateway`. `sut` builds the layer once per sequence:
-
-```ts
-sut: Effect.gen(function*() {
-  const context = yield* Layer.build(layer)
-  return { checkout: Context.get(context, Checkout), gateway: Context.get(context, FakeGateway) }
-})
-```
-
-The service refuses a command with `InvalidTransition`. `run` catches that tag when the model rejected the
-command too. Any other typed error becomes a `SystemFailure` with the path that led to it:
-
-```text
-The system failed:
-  Pay → Decline → Retry
-  GatewayUnavailable
-Found on path 24 of the model's path search.
-```
-
-`node scripts/demo.ts` and `node scripts/demo-service.ts` print real failures from the examples.
-
-## Checking the model itself
-
-effect-mbt trusts your model. To test the model too, write its rules down and let
-[TLA-ts](https://tla-ts.com/docs) try each command from each state the model reaches.
-`examples/checkout.tla.ts` does this for the checkout's `next`:
-
-```sh
-npx tla examples/checkout.tla.ts
-```
-
-The rules: a paid order has a charge, each attempt charges once, and paid and cancelled orders stay that way.
-The search covers orders with up to four charges. `npx` fetches the checker, so you install nothing extra.
+| Option                       | Default | Notes                                                              |
+| ---------------------------- | ------- | ------------------------------------------------------------------ |
+| `paths`                      | `true`  | Run the path search first. Skipped when replaying                  |
+| `maxStates`                  | `1000`  | Stop the path search and the rules check here, and set `truncated` |
+| `concurrent`                 | `false` | Run pairs of commands at the same time                             |
+| `maxSchedules`               | `10000` | Stop the concurrent phase here and set `concurrent.truncated`      |
+| `alphabet`                   | `200`   | Commands sampled for the search, kept one per label                |
+| `runs`                       | `100`   | Random sequences                                                   |
+| `maxCommands`                | `50`    | Longest random sequence                                            |
+| `candidates`                 | `4`     | Commands generated per step; the first the model accepts is sent   |
+| `size`                       | `100`   | Generator size                                                     |
+| `maxShrinks`                 | `1000`  | Effect's default (100) leaves long failures unshrunk               |
+| `seed`                       |         | Same seed, same sequences                                          |
+| `replay`                     |         | A replay token from a failure: runs only that sequence             |
+| `maxDiscards`, `concurrency` |         | Passed to `Arbitrary.checkEffect`                                  |
 
 ## Measurements
 
@@ -177,8 +311,10 @@ state, and the random phase finds the difference. Raise `runs` for cases like th
 
 ## Limits
 
-- effect-mbt sends one command at a time.
-- Models with timeouts drive time through their own commands.
+- `concurrent` runs two commands and stops one of them once. For a race that needs more, make the reply a
+  command, as in `examples/payments.ts`.
+- It stops a command between Effect steps, in one process. Two servers on one database race outside its control.
+- A stopped command's forked fibers keep running.
 - You choose `key`. A fine key gives the search more states, up to `maxStates`. A coarse key leaves more to the
   random phase.
 
