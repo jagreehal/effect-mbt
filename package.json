@@ -47,7 +47,7 @@
   "devDependencies": {
     "@changesets/cli": "^3.2.0",
     "@types/node": "^26.6.12",
-    "auto-anti-slop": "0.3.1",
+    "auto-anti-slop": "0.3.2",
     "dprint": "^0.67.1",
     "effect": "4.2.1",
     "effect-analyzer": "^4.4.6",
